@@ -1,0 +1,198 @@
+from textual.app import App, on
+from textual.containers import Grid, Horizontal, Vertical
+from textual.screen import Screen
+from textual.widgets import Footer, Header, Button, Label, DataTable, Static, Input
+
+class ContactsApp(App):
+    CSS_PATH = "contacts.tcss"
+    BINDINGS = [
+        ("m", "toggle_dark", "Toggle dark mode"),
+        ("q", "request_quit", "Quit"),
+        ("a", "add_contact", "Add"),  
+        ("d", "delete_contact", "Delete"), 
+        ("c", "clear_all", "Clear All"),
+    ]
+
+    def __init__(self, db):
+        super().__init__()
+        self.db = db
+
+    def compose(self):
+        yield Header()
+        contacts_list = DataTable(classes="contacts-list")
+        contacts_list.focus()
+        contacts_list.add_columns("Name", "Phone", "Email")
+        contacts_list.cursor_type = "row"
+        contacts_list.zebra_stripes = True
+        add_button = Button("Add", variant="success", id="add")
+        add_button.focus()
+        buttons_panel = Vertical(
+            add_button,
+            Button("Delete", variant="warning", id="delete"),
+            Static(classes="seperater"),
+            Button("Clear All", variant="error", id="clear"),
+            classes="buttons-panel",
+        )
+        yield Horizontal(contacts_list, buttons_panel)
+        yield Footer()
+
+    def on_mount(self):
+        self.title = "RP Contacts"
+        self.sub_title = "A Contacts Book App with Textual & Python"
+        self._load_contacts()
+
+    def _load_contacts(self):
+        contacts_list = self.query_one(DataTable)
+        contacts_list.clear()  #Clear existing rows 
+        for contact_data in self.db.get_all_contacts():
+            id, *contact = contact_data
+            contacts_list.add_row(*contact, key=str(id))  # Convert key to  string
+
+    def action_toggle_dark(self):
+        self.theme = "textual-dark" if self.theme == "textual-light" else "textual-light"
+
+    def action_request_quit(self):
+        def check_answer(accepted):
+            if accepted:
+                self.exit()
+        self.push_screen(QuestionDialog("Do you want to quit"), check_answer)
+
+    #Separate action methods for key bindings
+    def action_add_contact(self):
+        self._add_contact()
+
+    def action_delete_contact(self):
+        self._delete_contact()
+
+    # Separate event handlers for button pressess
+    @on(Button.Pressed, "#add")
+    def on_add_button_pressed(self):
+        self._add_contact()
+
+    @on(Button.Pressed, "#delete")
+    def on_delete_button_pressed(self):
+        self._delete_contact()
+
+    # Common implementation methods hihi
+    def _add_contact(self):
+        def check_contact(contact_data):
+            if contact_data and contact_data[0]:  #heck if name is not empty
+                self.db.add_contact(contact_data)
+                id, *contact = self.db.get_last_contact()
+                contacts_list = self.query_one(DataTable)
+                contacts_list.add_row(*contact, key=str(id))  # Convert key to string
+
+        self.push_screen(InputDialogScreen(), check_contact)
+
+    def _delete_contact(self):
+        contacts_list = self.query_one(DataTable)
+        if not contacts_list.row_count:
+            return  #No rows to delete
+        
+        try:
+            row_key, _ = contacts_list.coordinate_to_cell_key(
+                contacts_list.cursor_coordinate
+            )
+
+            def check_answer(accepted):
+                if accepted and row_key:
+                    # Convert key back to int for database operation if needed ):
+                    contact_id = int(row_key.value) if hasattr(row_key, 'value') else row_key
+                    self.db.delete_contact(id=contact_id)
+                    contacts_list.remove_row(row_key)
+
+            name = contacts_list.get_row(row_key)[0]
+            self.push_screen(
+                QuestionDialog(f"Do you want to delete {name}'s contact?"),
+                check_answer,
+            )
+        except Exception as e:
+            # Handle case where no row is selected or other errors
+            self.push_screen(QuestionDialog("Please select a contact to delete first."))
+
+    #clear_all functionality
+    @on(Button.Pressed, "#clear")
+    def on_clear_all_pressed(self):
+        def check_answer(accepted):
+            if accepted:
+                self.db.clear_all_contacts()
+                contacts_list = self.query_one(DataTable)
+                contacts_list.clear()
+                # Re add columns after clear
+                contacts_list.add_columns("Name", "Phone", "Email")
+
+        self.push_screen(
+            QuestionDialog("Do you want to clear ALL contacts? This cannot be undone!"),
+            check_answer,
+        )
+
+    def action_clear_all(self):
+        self.on_clear_all_pressed()
+
+class QuestionDialog(Screen):
+    def __init__(self, message, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.message = message
+
+    def compose(self):
+        no_button = Button("No", variant="primary", id="no")
+        no_button.focus()
+
+        yield Grid(
+            Label(self.message, id="question"),
+            Button("Yes", variant="error", id="yes"),
+            no_button,
+            id="question-dialog",
+        )
+
+    def on_button_pressed(self, event):
+        if event.button.id == "yes":
+            self.dismiss(True)
+        else:
+            self.dismiss(False)
+
+class InputDialogScreen(Screen):
+    def compose(self):
+        yield Grid(
+            Label("Add Contact", id="title"),
+            Label("Name:", classes="label"),
+            Input(
+                placeholder="Contact Name",
+                classes="input",
+                id="name",
+            ),
+            Label("Phone:", classes="label"),
+            Input(
+                placeholder="Contact Phone",
+                classes="input",
+                id="phone",
+            ),
+            Label("Email:", classes="label"),
+            Input(
+                placeholder="Contact Email",
+                classes="input",
+                id="email",
+            ),
+            Static(),
+            Button("Cancel", variant="warning", id="cancel"),
+            Button("Ok", variant="success", id="ok"),
+            id="input-dialog",
+        )
+
+    def on_mount(self):
+        #Focusing the name input when the screen appears
+        self.query_one("#name", Input).focus()
+
+    def on_button_pressed(self, event):
+        if event.button.id == "ok":
+            name = self.query_one("#name", Input).value.strip()
+            phone = self.query_one("#phone", Input).value.strip()
+            email = self.query_one("#email", Input).value.strip()
+            
+            if name:  #Only dismiss with data if name is provided ok
+                self.dismiss((name, phone, email))
+            else:
+                # show error or keep dialog open, optionally!!
+                self.query_one("#name", Input).focus()
+        else:
+            self.dismiss(None)
